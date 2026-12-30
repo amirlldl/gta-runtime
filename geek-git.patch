@@ -1,0 +1,351 @@
+diff --git a/abi.inc b/abi.inc
+--- a/abi.inc
++++ b/abi.inc
+@@ -19,6 +19,7 @@
+  syscallcase 606,pointer_poll
+  syscallcase 605,app_stall
+  syscallcase 604,video_poll
++ syscallcase 609,optical_read
+  syscallcase 608,media_read
+  syscallcase 602,compat_run
+  syscallcase 600,present
+diff --git a/astra.asm b/astra.asm
+--- a/astra.asm
++++ b/astra.asm
+@@ -436,6 +436,7 @@
+ %include "compiler.inc"
+ %include "io.inc"
+ %include "media.inc"
++%include "optical.inc"
+ %include "pointer.inc"
+ %include "pcm.inc"
+ %include "video.inc"
+@@ -446,6 +447,7 @@
+ data_start:
+ anchor dq 0x20000000
+ %include "desktop.inc"
++dvd_data
+ voice_data
+ linux_data
+ goporder db 1
+@@ -565,6 +567,8 @@
+ command 'audio',qaudio
+ command 'video',qvideo
+ command 'photo',qphoto
++command 'gta',qgta
++command 'gtatest',qgtatest
+ command 'dx9',qdx9
+ command 'avtest',qavtest
+ command 'peinfo',qpeinfo
+@@ -601,6 +605,8 @@
+  row qaudio
+  row qvideo
+  row qphoto
++ row qgta
++ row qgtatest
+  row qdx9
+  row qavtest
+  row qpeinfo
+diff --git a/build.py b/build.py
+--- a/build.py
++++ b/build.py
+@@ -13,7 +13,7 @@
+  rc=P('geek.rc').read_text()
+  if not args.with_doom: rc=''.join(line for line in rc.splitlines(True) if not line.startswith('doom'))
+  P('active-geek.rc').write_bytes(rc.encode('ascii'))
+-name=('Astra-Geek-1.0-personal' if args.with_doom else 'Astra-Geek-1.0') if geek else 'Astra-Minimal-1.0'
++name=('Astra-Geek-Git' if args.with_doom else 'Astra-Geek-1.0') if geek else 'Astra-Minimal-1.0'
+ a=P('astra.asm').read_text()
+ if args.with_doom:
+  for filename in ['ZSH.AST','doom.wad','doom.elf']:
+diff --git a/desktop.inc b/desktop.inc
+--- a/desktop.inc
++++ b/desktop.inc
+@@ -6,7 +6,7 @@
+ capbin_end:
+ zready db 1
+ product db 'GEEK',0
+-edition db 'Geek / Astra 1.0',0
++edition db 'Geek / Astra 1.0 + Git DVD',0
+ %else
+ zbinapp: times ZSIZE db 0
+ zbinapp_end:
+@@ -33,7 +33,7 @@
+ qmenuargs db '-iwad doom.wad -nosound',0
+ nogame db 'Local build only. See README, --with-doom.',10,0
+ %ifdef DOOM
+-gamepage db 10,'  ARCADE   /   doom      E1M1    |   doommenu   Main menu',10
++gamepage db 10,'  GTA SA   /   gtatest   Check DVD    |   gta   Start game',10,'  ARCADE   /   doom      E1M1    |   doommenu   Main menu',10
+  db '               donut     ASCII   |   dx9        Graphics test',10,10,0
+ %else
+ gamepage db '   Demo: donut / dx9. Doom requires personal data and --with-doom.',10,0
+@@ -111,7 +111,8 @@
+  db '   SHELL      zsh           bash          theme         profile',10
+  db '   MEDIA      photo         audio         video         avtest',10
+ %ifdef DOOM
+- db '   PLAY       doom          doommenu      donut         dx9',10,0
++ db '   INSTALL    git clone amirlldl/gta-runtime',10
++ db '   PLAY       gta           gtatest       doom          games',10,0
+ %else
+  db '   PLAY       games         donut         dx9',10,0
+ %endif
+diff --git a/geek.rc b/geek.rc
+--- a/geek.rc
++++ b/geek.rc
+@@ -2,6 +2,8 @@
+ unset HISTFILE
+ PS1='geek | bash $ '
+ donut() { tcc -run astra-donut.c; }
++gta() { tcc -run gta-runtime.c gta_sa.exe; }
++gtatest() { tcc -run gta-runtime.c check; }
+ dx9() { tcc -run win.c dx.exe; }
+ peinfo() { tcc -run pe.c "$@"; }
+ astra() { exit; }
+diff --git a/manual.txt b/manual.txt
+--- a/manual.txt
++++ b/manual.txt
+@@ -60,6 +60,8 @@
+ audio|MP3 or PCM16 WAV through VirtualBox AC97. Space pauses, Q stops. No GPU HDMI.|audio [FILE]|audio tone.mp3
+ video|Play MJPEG AVI. Optional stereo PCM 48 kHz. Esc stops. Files up to 64 MiB.|video [FILE]|video av.avi
+ avtest|Check mouse events and audio support. Enter tests a click. Q returns.|avtest|avtest
++gta|First git clone amirlldl/gta-runtime. Use the matching second DVD. Enter selects, P pauses, Q quits.|gta|gta
++gtatest|Check the separate game DVD and resource archives without launching the game.|gtatest|gtatest
+ dx9|Run the PE32 Direct3D software rendering test. Press any key to return.|dx9|dx9
+ peinfo|Read headers from the local demo executable.|peinfo [FILE]|peinfo dx.exe
+ games|Show game shortcuts. Doom is included in this personal Geek image.|games|games
+diff --git a/optical.inc b/optical.inc
+new file mode 100644
+--- /dev/null
++++ b/optical.inc
+@@ -0,0 +1,142 @@
++; Read-only secondary DVD service. No access to hard disks or USB partitions.
++; 609(buffer, count, byteOffset, expectedVolumeBytes). Up to 512 KiB per call.
++optical_read:
++ cmp byte [bare],0
++ jne invalid
++ test rsi,rsi
++ jz zero
++ cmp rsi,524288
++ ja invalid
++ rangecheck rdi,rsi
++ test r10,2047
++ jnz invalid
++ mov rax,0x100000000
++ cmp r10,rax
++ ja invalid
++ cmp rdx,r10
++ jae invalid
++ mov rax,r10
++ sub rax,rdx
++ cmp rsi,rax
++ ja invalid
++ mov [dvd_dst],rdi
++ mov [dvd_count],rsi
++ mov [dvd_offset],rdx
++ shr r10,11
++ dec r10
++ mov [dvd_last],r10
++ call leave_vm
++ mov [vm_saved_sp],rsp
++ lea rsp,[fwstack]
++ call dvd_transfer
++ mov rsp,[vm_saved_sp]
++ push rax
++ call enter_vm
++ pop rax
++ test rax,rax
++ jnz .error
++ mov rdi,[dvd_dst]
++ mov rax,[dvd_offset]
++ and eax,2047
++ lea rsi,[sectorbuf]
++ add rsi,rax
++ mov rcx,[dvd_count]
++ mov rax,rcx
++ rep movsb
++ ret
++.error:
++ mov rax,-5
++ ret
++dvd_transfer:
++ cmp qword [dvd_io],0
++ jne .read
++ mov ecx,2
++ lea rdx,[blockguid]
++ xor r8d,r8d
++ lea r9,[dvd_n]
++ mov [savedsp],rsp
++ and rsp,-16
++ sub rsp,48
++ lea rax,[dvd_handles]
++ mov [rsp+32],rax
++ mov rax,[boot]
++ call [rax+312]
++ mov rsp,[savedsp]
++ test rax,rax
++ jnz .ret
++ xor ebp,ebp
++.next:
++ cmp rbp,[dvd_n]
++ jae .release
++ mov rax,[dvd_handles]
++ mov rcx,[rax+rbp*8]
++ inc rbp
++ lea rdx,[blockguid]
++ lea r8,[dvd_candidate]
++ mov rax,[boot]
++ fw [rax+152]
++ test rax,rax
++ jnz .next
++ mov rcx,[dvd_candidate]
++ mov rax,[rcx+8]
++ cmp dword [rax+12],2048
++ jne .next
++ cmp byte [rax+5],1
++ jne .next
++ cmp byte [rax+6],0
++ jne .next
++ cmp byte [rax+7],1
++ jne .next
++ cmp dword [rax+16],4096
++ ja .next
++ mov rdx,[dvd_last]
++ cmp [rax+24],rdx
++ jne .next
++ mov [dvd_io],rcx
++ mov edx,[rax]
++ mov [dvd_id],edx
++.release:
++ mov rcx,[dvd_handles]
++ mov rax,[boot]
++ fw [rax+72]
++.read:
++ mov rcx,[dvd_io]
++ test rcx,rcx
++ jz .fail
++ mov rax,[rcx+8]
++ mov rdx,[dvd_last]
++ cmp [rax+24],rdx
++ jne .fail
++ mov edx,[dvd_id]
++ mov r8,[dvd_offset]
++ mov r9,r8
++ shr r8,11
++ and r9d,2047
++ add r9,[dvd_count]
++ add r9,2047
++ and r9,-2048
++ mov [savedsp],rsp
++ and rsp,-16
++ sub rsp,48
++ lea rax,[sectorbuf]
++ mov [rsp+32],rax
++ call [rcx+24]
++ mov rsp,[savedsp]
++ test rax,rax
++ jz .ret
++.fail:
++ mov qword [dvd_io],0
++ mov eax,1
++.ret:
++ ret
++%macro dvd_data 0
++dvd_dst dq 0
++dvd_count dq 0
++dvd_offset dq 0
++dvd_last dq 0
++dvd_io dq 0
++dvd_candidate dq 0
++dvd_handles dq 0
++dvd_n dq 0
++dvd_id dd 0
++%endmacro
+diff --git a/packages.inc b/packages.inc
+--- a/packages.inc
++++ b/packages.inc
+@@ -315,7 +315,7 @@
+  jne remote
+  lea rdi,[donutrepo]
+  call same
+- jnc nomirror
++ jnc git_disc
+ .local:
+  say cachemsg
+  lea rsi,[donutpack]
+@@ -323,12 +323,44 @@
+  lea rdi,[donutrepo]
+  mov [expected],rdi
+  jmp receivepack
++; A 2 MiB read-only Git snapshot disc. The host refreshes it before boot.
++git_disc:
++ cmp byte [bare],0
++ jne nomirror
++ mov [expected],rsi
++ mov qword [dvd_io],0
++ mov qword [dvd_last],1023
++ mov qword [dvd_offset],0
++ mov qword [dvd_count],67584
++ call dvd_transfer
++ mov qword [dvd_io],0
++ test rax,rax
++ jnz nomirror
++ lea rsi,[sectorbuf]
++ mov rax,'ASTRAP04'
++ cmp [rsi],rax
++ jne nomirror
++ mov ecx,[rsi+12]
++ cmp ecx,65536
++ ja packerror
++ add ecx,800
++ cmp byte [rsi+143],0
++ jne packerror
++ lea rsi,[sectorbuf+48]
++ mov rdi,[expected]
++ call same
++ jnc nomirror
++ push rcx
++ say disc_notice
++ pop rcx
++ lea rsi,[sectorbuf]
++ jmp receivepack
+ nomirror:
+  say mirrorhelp
+  jmp prompt
+ remote:
+  cmp byte [server],0
+- je nomirror
++ je git_disc
+  cmp byte [bare],0
+  jne offline
+  mov [expected],rsi
+@@ -504,7 +536,8 @@
+ packbad db 'Invalid package, wrong repository or unavailable source (64 KiB max).',10,0
+ cachemsg db 'Offline snapshot from GitHub (bundled Donut.c).',10,0
+ mirrorhelp db 'Set git server IP:PORT in Astra. Host: astra_git.py serve',10,0
+-notinstalled db 'Not installed. Try pkg install donut',10,0
++disc_notice db 'Reading Git snapshot from host DVD...',10,0
++notinstalled db 'Not installed. Use git clone OWNER/REPO or pkg install NAME',10,0
+ installedmsg db 'Installed source: ',0
+ removedmsg db 'Package removed.',10,0
+ conflictmsg db 'Path exists. Use git status or git pull NAME.',10,0
+diff --git a/shell.inc b/shell.inc
+--- a/shell.inc
++++ b/shell.inc
+@@ -80,6 +80,17 @@
+ quick qaudio,'audio9.c'
+ quick qvideo,'video9.c'
+ quick qphoto,'photo9.c'
++qgta:
++ lea rsi,[sa_package]
++ jmp packrun
++qgtatest:
++ lea rsi,[sa_check]
++ lea rdi,[quickbuf]
++ call strcopy
++ lea rsi,[quickbuf]
++ jmp packrun
++sa_package db 'gta-runtime',0
++sa_check db 'gta-runtime check',0
+ quick qdx9,'win.c dx.exe'
+ quick qavtest,'win.c avtest'
+ quick qpeinfo,'pe.c'
