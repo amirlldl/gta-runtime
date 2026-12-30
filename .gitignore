@@ -1,0 +1,6 @@
+mirror/
+__pycache__/
+*.iso
+*.exe
+*.img
+*.DAT
